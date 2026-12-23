@@ -79,10 +79,12 @@ if [ "$(psql_admin "SELECT 1 FROM pg_database WHERE datname = '$BALCAO_DB'")" !=
 fi
 
 # 4. .env da API e do front apontando para esta copia (IA fake por padrao; mantem AI_MODE/OPENAI_API_KEY ja escolhidos)
+# So grava se mudou: o vite reinicia quando o .env.local e tocado
+gravar() { local novo; novo=$(cat); [ "$(cat "$1" 2>/dev/null || true)" = "$novo" ] || printf '%s\n' "$novo" > "$1"; }
 valor_atual() { grep -E "^$1=" "$RAIZ/api/.env" 2>/dev/null | head -1 | cut -d= -f2- || true; }
 AI_MODE_ATUAL=$(valor_atual AI_MODE)
 OPENAI_ATUAL=$(valor_atual OPENAI_API_KEY)
-cat > "$RAIZ/api/.env" <<EOF
+gravar "$RAIZ/api/.env" <<EOF
 # Gerado por scripts/subir.sh para esta cópia. Edite só AI_MODE e OPENAI_API_KEY (o resto é reescrito).
 DATABASE_URL=postgresql://balcao:balcao@localhost:$PG_PORTA/$BALCAO_DB
 DATABASE_URL_TEST=postgresql://balcao:balcao@localhost:$PG_PORTA/${BALCAO_DB}_test
@@ -94,7 +96,7 @@ PORT=$BALCAO_API_PORT
 TRIAGE_INTERVAL_MS=2000
 CORS_ORIGIN=http://localhost:$BALCAO_WEB_PORT
 EOF
-cat > "$RAIZ/web/.env.local" <<EOF
+gravar "$RAIZ/web/.env.local" <<EOF
 # Gerado por scripts/subir.sh: o front desta cópia fala com a API desta cópia.
 VITE_API_URL=http://localhost:$BALCAO_API_PORT
 EOF
