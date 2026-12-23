@@ -103,7 +103,7 @@ async function eslint() {
 async function g3() {
   const tmp = mkdtempSync(path.join(tmpdir(), 'gates-'))
   const saida = path.join(tmp, 'vitest.json')
-  const r = await rodar(bin('api', 'vitest'), ['run', '--reporter=json', `--outputFile=${saida}`], {
+  const r = await rodar(bin('api', 'vitest'), ['run', '--reporter=default', '--reporter=json', `--outputFile.json=${saida}`], {
     cwd: path.join(raiz, 'api'),
   })
   let ok = r.code === 0
@@ -119,6 +119,11 @@ async function g3() {
         add('G3', rel(t.name), `(${motivo.slice(0, 120)})`)
       }
     }
+  }
+  // erro fora de um teste (promise rejeitada sem await, process.exit) não entra no JSON, só na saída
+  for (const [, arquivo] of `${r.err}\n${r.out}`.matchAll(/originated in "([^"]+)" test file/g)) {
+    achou++
+    add('G3', rel(path.resolve('api', arquivo)), '(erro não tratado durante os testes)')
   }
   if (r.code !== 0 && achou === 0) {
     ok = false
