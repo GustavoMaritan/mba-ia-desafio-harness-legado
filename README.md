@@ -29,7 +29,7 @@ A subida, partindo de um clone limpo:
 1. instala as dependências da raiz, de `api/` e de `web/` com `npm ci` (só de novo quando o lockfile muda);
 2. ativa o hook de pre-commit (`git config core.hooksPath .githooks`);
 3. escolhe um par de portas livres para a cópia (API em 4100–4119, front em 5180–5199) e guarda em `.balcao/copia.env`;
-4. sobe o Postgres compartilhado (porta 55432; dá para trocar com `BALCAO_PG_PORT`) e cria a base da cópia;
+4. sobe o Postgres compartilhado (porta 55432, ou a próxima livre se ela estiver ocupada; dá para escolher com `BALCAO_PG_PORT`) e cria a base da cópia;
 5. gera `api/.env` e `web/.env.local` apontando para a base, as portas e a pasta de anexos da cópia;
 6. aplica as migrations e roda a seed (idempotente);
 7. sobe API, worker e front em segundo plano e espera responderem.
@@ -91,17 +91,18 @@ Para rodar só algumas regras: `bash scripts/gates.sh G1 G2`.
 | G2 | lint sem erro e sem warning em `api/` e `web/` (variável/import sem uso, `any` explícito, comentário `@ts-*`) | ESLint 9 + typescript-eslint (`eslint.config.mjs`, `--max-warnings 0`, `noInlineConfig`) |
 | G3 | testes unitários da API (`api/src/**/*.test.ts`) passam | Vitest (reporter JSON) |
 | G4 | nada em `api/src/http/` importa `@prisma/client` nem `api/src/repositories/` | dependency-cruiser (`.dependency-cruiser.cjs`) |
-| G5 | `process.env` só em `api/src/config/`; `import.meta.env` só em `web/src/config/` | ESLint (`no-restricted-syntax` / `no-restricted-imports`, mensagens `G5:`) |
+| G5 | `process.env` só em `api/src/config/`; `import.meta.env` só em `web/src/config/` | ESLint com regra própria (`scripts/lib/regra-env.mjs`), que segue o objeto: apelido, desestruturação, colchete, cast e `node:process` também contam |
 | G6 | nada em `api/src/services/` importa express, multer ou `api/src/http/`, inclusive `import type` | dependency-cruiser com `tsPreCompilationDeps` |
 | G7 | pacote `openai` só em `api/src/integrations/` | dependency-cruiser |
-| G8 | nada em `web/` importa de `api/`, inclusive `import type` | dependency-cruiser com `tsPreCompilationDeps` |
+| G8 | nada em `web/` importa de `api/`, inclusive `import type` | dependency-cruiser com `tsPreCompilationDeps`, mais `scripts/lib/analise.mjs` para `import.meta.glob`, `new URL` e `?raw` |
 | G9 | nenhum import circular em `api/src/` e `web/src/` | dependency-cruiser (`circular`) |
-| G10 | nenhum arquivo, export (inclusive de tipo) ou dependência sem uso em `api/` e `web/` | Knip (`api/knip.json`, `web/knip.json`) |
+| G10 | nenhum arquivo, export (inclusive de tipo) ou dependência sem uso em `api/` e `web/` | Knip (`api/knip.json`, `web/knip.json`), mais `scripts/lib/analise.mjs` para o que ele não acusa: dependência que é peer opcional de outra, `.d.ts`, CSS e imagem |
 | P1 | nenhum comentário de supressão em `api/src` e `web/src` | varredura própria em `scripts/gates.mjs` |
 | P2 | `api/src/domain/` só importa `api/src/domain/` | dependency-cruiser |
 | P3 | nenhum endereço fixo (`localhost`, `127.0.0.1`, `http://host:porta`) fora de `api/src/config/` e `web/src/config/` | varredura própria em `scripts/gates.mjs` |
+| P4 | scripts em `scripts/`, hooks e o kit com quebra de linha LF | varredura própria em `scripts/gates.mjs` |
 
-O hook `.githooks/pre-commit` roda `bash scripts/gates.sh` inteiro (tipos e lint inclusos) e bloqueia o commit se algo falhar. Ele fica ativo depois da primeira subida, sem passo extra.
+O hook `.githooks/pre-commit` roda `bash scripts/gates.sh` inteiro (tipos e lint inclusos) e bloqueia o commit se algo falhar. Ele confere os arquivos como estão na pasta, não só o que foi para o `git add`. Ele fica ativo depois da primeira subida, sem passo extra.
 
 O kit confere os gates: `bash kit-gates/verificar.sh . "bash scripts/gates.sh"` (precisa de `git status` limpo e das dependências instaladas).
 
@@ -110,13 +111,15 @@ O kit confere os gates: `bash kit-gates/verificar.sh . "bash scripts/gates.sh"` 
 - **P1 — sem comentário de supressão.** A saída mais barata para um agente que esbarra num gate é silenciar (`eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`). O ESLint já ignora diretivas inline (`noInlineConfig`), mas a regra deixa o motivo explícito e pega também os comentários do TypeScript que não chegam a gerar erro.
 - **P2 — domínio puro.** `api/src/domain/` guarda tipos, o erro de negócio (`AppError`) e funções puras. Se ele passar a importar Prisma, config ou serviço, as outras camadas deixam de poder depender dele sem arrastar o resto, e os ciclos voltam.
 - **P3 — sem endereço fixo fora de `config/`.** O motivo de duas cópias não subirem juntas era endereço chumbado dos dois lados: `localhost:4000` no front e `localhost:5173` no CORS da API. Endereço agora só vem de configuração.
+- **P4 — scripts com LF.** Um `\r` no fim da linha e o bash não roda nem a subida nem o hook. Já aconteceu (incidente 1), e quem edita no Windows põe CRLF sem perceber.
 
-Os exemplos de violação ficam no formato do kit, em `kit-gates/violacoes/P1-*`, `P2-*` e `P3-*`. Para aplicar:
+Os exemplos de violação ficam no formato do kit, em `kit-gates/violacoes/P1-*` a `P4-*`. Para aplicar:
 
 ```bash
 bash kit-gates/verificar.sh . "bash scripts/gates.sh" P1
 bash kit-gates/verificar.sh . "bash scripts/gates.sh" P2
 bash kit-gates/verificar.sh . "bash scripts/gates.sh" P3
+bash kit-gates/verificar.sh . "bash scripts/gates.sh" P4
 ```
 
 Ou na mão: copie o `.modelo` para o caminho indicado sem a extensão (ex.: `cp kit-gates/violacoes/P3-endereco-fixo-no-front/arquivos/web/src/link-ajuda.ts.modelo web/src/link-ajuda.ts`), rode os gates e apague o arquivo.
@@ -126,11 +129,13 @@ Ou na mão: copie o `.modelo` para o caminho indicado sem a extensão (ex.: `cp 
 ### Isolamento das cópias
 
 - **Portas:** cada cópia escolhe um par livre (API 4100–4119, front 5180–5199), começando num deslocamento derivado do caminho da pasta, e guarda em `.balcao/copia.env`. Na próxima subida reaproveita o par se ele ainda estiver livre.
-- **Banco:** um Postgres só (projeto compose fixo `balcao-compartilhado`, porta 55432) com uma base por cópia, `balcao_<pasta>_<id>`. O `derrubar.sh` só para o container quando nenhuma outra cópia está conectada.
+- **Banco:** um Postgres só (projeto compose fixo `balcao-compartilhado`, porta 55432 ou a próxima livre) com uma base por cópia, `balcao_<pasta>_<id>`. O `derrubar.sh` só para o container quando nenhuma outra cópia está conectada.
 - **Anexos:** `.balcao/anexos` dentro da cópia (antes era `/tmp/balcao/uploads` para todo mundo).
 - **Worker:** um por cópia, ligado à base da cópia.
 - **Front → API:** `web/.env.local` com `VITE_API_URL` da cópia; a API libera CORS para o front da cópia (`CORS_ORIGIN`). Os padrões continuam os de antes (4000/5173).
-- **Processos:** cada um sobe no próprio grupo de processos e o pid fica em `.balcao/pids/`. O `derrubar.sh` mata o grupo pelo pid, nunca por nome.
+- **Processos:** cada um sobe no próprio grupo de processos; o pid e a hora de início ficam em `.balcao/pids/`. O `derrubar.sh` mata o grupo pelo pid, nunca por nome, e só se a hora bater (o sistema reaproveita pids).
+- **Subidas ao mesmo tempo:** uma trava em `/tmp` faz as cópias escolherem porta e mexerem no Postgres uma de cada vez.
+- **Ambiente do shell:** `PORT`, `DATABASE_URL`, `AI_MODE` e afins exportados no terminal são ignorados; vale o `.env` da cópia.
 - **Seed:** idempotente (contas por e-mail, chamados de exemplo por título), então a subida pode rodar de novo.
 
 ### Como as violações existentes foram corrigidas

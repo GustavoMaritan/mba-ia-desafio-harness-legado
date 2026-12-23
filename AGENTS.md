@@ -27,24 +27,24 @@
 | atendente | agente@balcao.dev | Agente@123 |
 | cliente | cliente@balcao.dev | Cliente@123 |
 
-## Camadas (api/src) — os gates conferem
-- `http/` (rotas, middlewares): só fala com `services/`. Nada de `@prisma/client` nem `repositories/` (G4).
-- `services/`: regras de negócio. Sem express, multer ou `http/`, nem `import type` (G6).
-- `repositories/`: único lugar com Prisma. `domain/`: tipos e erros puros, sem import de fora (P2).
-- `integrations/`: único lugar com o pacote `openai` (G7). IA fake por padrão (`AI_MODE=fake`).
-- `config/`: único lugar com `process.env` (G5). Composição dos serviços em `main.ts`.
-- Worker: `jobs/triage-worker.ts`, processo separado. `[falha-ia]` no título força falha da triagem.
+## Camadas da API — os gates conferem
+- `api/src/http/`: só fala com `api/src/services/`. Nada de `@prisma/client` nem `api/src/repositories/` (G4).
+- `api/src/services/`: regras de negócio. Sem express, multer ou `api/src/http/`, nem `import type` (G6).
+- `api/src/repositories/`: único lugar com Prisma. `api/src/domain/`: tipos e erros puros, sem import de fora (P2).
+- `api/src/integrations/`: único lugar com o pacote `openai` (G7). IA fake por padrão (`AI_MODE=fake`).
+- `api/src/config/`: único lugar com `process.env` (G5). Composição dos serviços em `api/src/main.ts`.
+- Worker: `api/src/jobs/triage-worker.ts`, processo separado. `[falha-ia]` no título força falha da triagem.
 
-## Front (web/src)
-- `config/`: único lugar com `import.meta.env` (G5). Endereço da API vem de `VITE_API_URL`.
-- Chamadas HTTP em `api/`. Nunca importar de `../api` do backend, nem tipo (G8).
-- Nada de endereço fixo (`localhost`, `:4000`) fora de `config/` (P3).
+## Front
+- `web/src/config/`: único lugar com `import.meta.env` (G5). Endereço da API vem de `VITE_API_URL`.
+- Chamadas HTTP em `web/src/api/`. Nunca importar da pasta `api/` da raiz, nem tipo (G8).
+- Nada de endereço fixo (`localhost`, `:4000`) fora das pastas de config (P3).
 
 ## Testes
 - Unitários da API: `cd api && npm test` (sem banco; ficam ao lado do código, `*.test.ts`).
 - Arquivo, export, tipo ou dependência sem uso quebra o G10: apague em vez de deixar.
 
 ## Onde está o detalhe
-- `README.md`: como rodar, gates (G1–G10, P1–P3), decisões.
+- `README.md`: como rodar, gates (G1–G10, P1–P4), decisões.
 - `docs/incidentes.md`: erros que já aconteceram com agentes e o que mudou no harness.
-- `scripts/gates.mjs`, `eslint.config.mjs`, `.dependency-cruiser.cjs`, `api/knip.json`, `web/knip.json`.
+- `scripts/gates.mjs`, `scripts/lib/`, `eslint.config.mjs`, `.dependency-cruiser.cjs`, `api/knip.json`, `web/knip.json`.
