@@ -26,7 +26,7 @@ instalar() {
   soma=$(cksum < "$RAIZ/$pasta/package-lock.json")
   if [ ! -d "$RAIZ/$pasta/node_modules" ] || [ "$(cat "$marca" 2>/dev/null || true)" != "$soma" ]; then
     msg "instalando dependências em $pasta/ ..."
-    (cd "$RAIZ/$pasta" && npm ci --no-audit --no-fund --loglevel=error) > "$LOGS/npm-$(basename "$RAIZ/$pasta").log" 2>&1 \
+    (cd "$RAIZ/$pasta" && npm ci --include=dev --no-audit --no-fund --loglevel=error) > "$LOGS/npm-$(basename "$RAIZ/$pasta").log" 2>&1 \
       || { erro "npm ci falhou em $pasta/ (veja $LOGS/npm-$(basename "$RAIZ/$pasta").log)"; exit 1; }
     printf '%s' "$soma" > "$marca"
   fi
@@ -34,27 +34,36 @@ instalar() {
 instalar .
 instalar api
 instalar web
+# o postinstall do @prisma/client já gera, mas nem todo npm roda scripts de instalação
+if [ ! -f api/node_modules/.prisma/client/index.d.ts ] || [ api/prisma/schema.prisma -nt "$ESTADO/prisma-gerado" ]; then
+  (cd api && ./node_modules/.bin/prisma generate) > "$LOGS/generate.log" 2>&1 \
+    || { erro "prisma generate falhou (veja $LOGS/generate.log)"; exit 1; }
+  touch "$ESTADO/prisma-gerado"
+fi
+
+travar
 
 # 2. Portas da copia: reaproveita as salvas se ainda servem
 ja_no_ar=0
 if carregar_estado; then
-  if pid_vivo "$(pid_de api)"; then
+  if no_ar api; then
     ja_no_ar=1
   elif ! porta_livre "$BALCAO_API_PORT" || ! porta_livre "$BALCAO_WEB_PORT"; then
     msg "portas salvas ($BALCAO_API_PORT/$BALCAO_WEB_PORT) ocupadas por outro processo; escolhendo outras"
     alocar_portas
   fi
 else
+  rm -f "$PIDS"/*
   alocar_portas
 fi
 BALCAO_DB=$(nome_do_banco)
+escolher_porta_pg
 salvar_estado
 
 # 3. Postgres compartilhado + base desta copia
 msg "subindo o Postgres compartilhado (porta $PG_PORTA) ..."
 if ! compose up -d --wait db > "$LOGS/postgres.log" 2>&1; then
   erro "não consegui subir o Postgres na porta $PG_PORTA (veja $LOGS/postgres.log)."
-  erro "se a porta estiver ocupada por outro serviço, rode com BALCAO_PG_PORT=<outra porta> (vale para todas as cópias)."
   exit 1
 fi
 # na primeira vez o container reinicia depois do init; espera aceitar conexao de verdade
@@ -80,7 +89,7 @@ DATABASE_URL_TEST=postgresql://balcao:balcao@localhost:$PG_PORTA/${BALCAO_DB}_te
 JWT_SECRET=dev-secret
 AI_MODE=${AI_MODE_ATUAL:-fake}
 OPENAI_API_KEY=$OPENAI_ATUAL
-UPLOAD_DIR=$ANEXOS
+UPLOAD_DIR="$ANEXOS"
 PORT=$BALCAO_API_PORT
 TRIAGE_INTERVAL_MS=2000
 CORS_ORIGIN=http://localhost:$BALCAO_WEB_PORT
@@ -102,12 +111,13 @@ set -m
 iniciar() {
   local nome=$1 pasta=$2
   shift 2
-  if pid_vivo "$(pid_de "$nome")"; then
+  if no_ar "$nome"; then
     msg "$nome já estava no ar (pid $(pid_de "$nome"))"
     return 0
   fi
   (cd "$RAIZ/$pasta" && exec nohup "$@") >> "$LOGS/$nome.log" 2>&1 < /dev/null &
   echo $! > "$PIDS/$nome.pid"
+  inicio_do_pid $! > "$PIDS/$nome.inicio"
   msg "$nome iniciado (pid $!)"
 }
 iniciar api api ./node_modules/.bin/tsx watch --env-file=.env src/main.ts
@@ -121,7 +131,7 @@ esperar() {
     if node -e 'fetch(process.argv[1]).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$url"; then
       return 0
     fi
-    if ! pid_vivo "$(pid_de "$nome")"; then
+    if ! no_ar "$nome"; then
       erro "$nome caiu ao subir (veja $LOGS/$nome.log)"
       tail -20 "$LOGS/$nome.log" >&2 || true
       exit 1
@@ -134,7 +144,7 @@ esperar() {
 }
 esperar "http://localhost:$BALCAO_API_PORT/api/health" api
 esperar "http://localhost:$BALCAO_WEB_PORT/" web
-pid_vivo "$(pid_de worker)" || { erro "worker caiu (veja $LOGS/worker.log)"; exit 1; }
+no_ar worker || { erro "worker caiu (veja $LOGS/worker.log)"; exit 1; }
 
 [ "$ja_no_ar" = 1 ] && estado_txt="já estava no ar (nada foi duplicado)" || estado_txt="no ar"
 cat <<EOF

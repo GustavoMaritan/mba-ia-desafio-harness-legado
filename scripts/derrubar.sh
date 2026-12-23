@@ -14,6 +14,7 @@ if ! carregar_estado; then
   exit 0
 fi
 
+travar
 for nome in web worker api; do
   if parar "$nome"; then msg "$nome parado"; else msg "$nome já estava parado"; fi
 done
