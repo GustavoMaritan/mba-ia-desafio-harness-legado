@@ -1,4 +1,4 @@
-// Roda todos os gates (G1-G10 + P1-P3) sem parar na primeira falha.
+// Roda todos os gates (G1-G10 + P1-P4) sem parar na primeira falha.
 // No fim imprime uma linha por violacao: "<ID> <arquivo> ...". Sai com 1 se houver qualquer violacao.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
@@ -230,7 +230,7 @@ async function knip(pasta) {
   status.push([`G10 sem uso (${pasta})`, r.code === 0 && n === 0, r.ms])
 }
 
-// P1, P3 (texto em api/src e web/src)
+// P1, P3 (texto em api/src e web/src) e P4 (scripts do harness)
 async function varreduras() {
   const inicio = Date.now()
   const supressao = /eslint-disable|eslint-enable|@ts-ignore|@ts-expect-error|@ts-nocheck|\/\*\s*eslint\s/
@@ -253,8 +253,17 @@ async function varreduras() {
         }
       })
   }
+  // P4: um \r no fim da linha e o bash nem começa o script
+  let p4 = 0
+  for (const arq of [...arquivosDe('scripts', /\.sh$/), ...arquivosDe('.githooks', /./), 'kit-gates/verificar.sh']) {
+    if (existsSync(arq) && readFileSync(arq, 'utf8').includes('\r')) {
+      p4++
+      add('P4', rel(arq), '(quebra de linha CRLF; use LF)')
+    }
+  }
   const ms = Date.now() - inicio
   status.push(['P1 sem comentário de supressão', p1 === 0, ms], ['P3 sem endereço fixo fora de config/', p3 === 0, ms])
+  status.push(['P4 scripts e hooks com LF', p4 === 0, ms])
 }
 
 const tarefas = []
@@ -263,7 +272,7 @@ if (quer('G2') || quer('G5')) tarefas.push(eslint())
 if (quer('G3')) tarefas.push(g3())
 if (idsCruiser.some(quer)) tarefas.push(cruiser())
 if (quer('G10')) tarefas.push(knip('api'), knip('web'))
-if (['P1', 'P3'].some(quer)) tarefas.push(varreduras())
+if (['P1', 'P3', 'P4'].some(quer)) tarefas.push(varreduras())
 await Promise.all(tarefas)
 
 const idDe = (texto) => texto.split(' ')[0]
