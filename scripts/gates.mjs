@@ -1,7 +1,7 @@
 // Roda todos os gates (G1-G10 + P1-P3) sem parar na primeira falha.
 // No fim imprime uma linha por violacao: "<ID> <arquivo> ...". Sai com 1 se houver qualquer violacao.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,10 +21,15 @@ if (faltando.length) {
   process.exit(2)
 }
 
+// analise.mjs usa o typescript da raiz, então só carrega depois de conferir as dependências
+const { arquivosDe, caminhosParaApi, declaracoesSemUso, dependenciasSemUso, outrosArquivosSemUso } = await import('./lib/analise.mjs')
+
+const LIMITE_MS = 5 * 60 * 1000
+
 function rodar(cmd, args, opts = {}) {
   return new Promise((resolve) => {
     const inicio = Date.now()
-    const p = spawn(cmd, args, { cwd: opts.cwd || raiz, env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' } })
+    const p = spawn(cmd, args, { cwd: opts.cwd || raiz, timeout: LIMITE_MS, env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' } })
     let out = ''
     let err = ''
     p.stdout.on('data', (d) => (out += d))
@@ -44,11 +49,17 @@ const falhaDeFerramenta = (ids, alvo, r) => {
 
 // G1 - tipos
 async function g1(pasta) {
-  const r = await rodar(bin(pasta, 'tsc'), ['-p', `${pasta}/tsconfig.json`, '--noEmit', '--pretty', 'false'])
+  const args = ['-p', `${pasta}/tsconfig.json`, '--noEmit', '--pretty', 'false']
+  // skipLibCheck também pula os .d.ts do projeto; havendo algum, confere todos e descarta só o que é de pacote
+  if (arquivosDe(pasta, /\.d\.[cm]?ts$/).length > 0) args.push('--skipLibCheck', 'false')
+  const r = await rodar(bin(pasta, 'tsc'), args)
   let achou = 0
+  let dePacote = 0
   for (const linha of r.out.split('\n')) {
     const m = linha.match(/^(.+?)\((\d+),(\d+)\): error (TS\d+): (.*)$/)
-    if (m) {
+    if (m && rel(m[1]).includes('node_modules/')) {
+      dePacote++
+    } else if (m) {
       achou++
       add('G1', rel(m[1]), `(linha ${m[2]}: ${m[4]} ${m[5].slice(0, 120)})`)
     } else if (/error TS\d+/.test(linha)) {
@@ -56,11 +67,14 @@ async function g1(pasta) {
       add('G1', `${pasta}/tsconfig.json`, `(${linha.trim().slice(0, 160)})`)
     }
   }
-  if (r.code !== 0 && achou === 0) falhaDeFerramenta(['G1'], `${pasta}/tsconfig.json`, r)
-  status.push([`G1 tipos (${pasta})`, r.code === 0, r.ms])
+  if (r.code !== 0 && achou + dePacote === 0) {
+    achou++
+    falhaDeFerramenta(['G1'], `${pasta}/tsconfig.json`, r)
+  }
+  status.push([`G1 tipos (${pasta})`, achou === 0, r.ms])
 }
 
-// G2 + G5 - eslint (as mensagens de G5 trazem "G5:", ver eslint.config.mjs)
+// G2 + G5 - eslint (a G5 é a regra env/so-em-config, em scripts/lib/regra-env.mjs)
 async function eslint() {
   const r = await rodar(bin('.', 'eslint'), ['api', 'web', '--format', 'json', '--max-warnings', '0'])
   let dados
@@ -75,8 +89,7 @@ async function eslint() {
   let g5 = 0
   for (const arq of dados) {
     for (const m of arq.messages) {
-      // no-restricted-imports poe texto proprio antes da mensagem, entao procura o marcador em qualquer lugar
-      const id = typeof m.message === 'string' && /(^|\s)G5:/.test(m.message) ? 'G5' : 'G2'
+      const id = m.ruleId === 'env/so-em-config' ? 'G5' : 'G2'
       if (id === 'G5') g5++
       else g2++
       const regra = m.ruleId ?? 'parse'
@@ -126,7 +139,8 @@ const nomesCruiser = {
   P2: 'domínio puro',
 }
 async function cruiser() {
-  const alvos = ['api/src', 'api/prisma', 'api/test', 'web/src', 'web/vite.config.ts'].filter((p) => existsSync(p))
+  const naoCodigo = /^(node_modules|dist|\..*|.*\.(json|html|md))$/
+  const alvos = ['api', 'web'].flatMap((p) => readdirSync(p).filter((n) => !naoCodigo.test(n)).map((n) => `${p}/${n}`))
   const r = await rodar(bin('.', 'depcruise'), [...alvos, '--config', '.dependency-cruiser.cjs', '--output-type', 'json'])
   let dados
   try {
@@ -144,6 +158,11 @@ async function cruiser() {
       ? `(ciclo: ${[v.from, ...v.cycle.map((c) => (typeof c === 'string' ? c : c.name))].join(' -> ')})`
       : `-> ${v.to}`
     add(id, v.from, `${destino} [${v.rule.name}]`)
+  }
+  // glob do Vite, new URL e ?raw não são import para o cruiser
+  for (const { arquivo, linha, alvo } of caminhosParaApi()) {
+    cont.G8 = (cont.G8 || 0) + 1
+    add('G8', rel(arquivo), `-> ${alvo} (linha ${linha})`)
   }
   for (const id of idsCruiser) status.push([`${id} ${nomesCruiser[id]}`, !cont[id], r.ms])
 }
@@ -176,6 +195,7 @@ async function knip(pasta) {
     return
   }
   let n = 0
+  const jaCitadas = new Set()
   for (const issue of dados.issues || []) {
     const arquivo = `${pasta}/${issue.file}`
     for (const [chave, texto] of Object.entries(tiposKnip)) {
@@ -188,26 +208,24 @@ async function knip(pasta) {
           continue
         }
         const nome = Array.isArray(item) ? item.map((i) => i.name).join(',') : item.name
+        if (/ependencies$/.test(chave)) jaCitadas.add(nome)
         add('G10', arquivo, `${nome} (${texto}${item.line ? `, linha ${item.line}` : ''})`)
       }
     }
+  }
+  for (const nome of dependenciasSemUso(pasta).filter((d) => !jaCitadas.has(d))) {
+    n++
+    add('G10', `${pasta}/package.json`, `${nome} (dependência sem uso)`)
+  }
+  for (const arquivo of [...declaracoesSemUso(pasta), ...outrosArquivosSemUso(pasta)]) {
+    n++
+    add('G10', rel(arquivo), '(arquivo sem uso)')
   }
   if (r.code !== 0 && n === 0) falhaDeFerramenta(['G10'], `${pasta}/knip.json`, r)
   status.push([`G10 sem uso (${pasta})`, r.code === 0 && n === 0, r.ms])
 }
 
-// P1 e P3 - varreduras de texto em api/src e web/src
-function arquivosDe(dir) {
-  if (!existsSync(dir)) return []
-  const lista = []
-  for (const nome of readdirSync(dir)) {
-    const p = path.join(dir, nome)
-    if (statSync(p).isDirectory()) lista.push(...arquivosDe(p))
-    else if (/\.(c|m)?(t|j)sx?$/.test(nome)) lista.push(p)
-  }
-  return lista
-}
-
+// P1, P3 (texto em api/src e web/src)
 async function varreduras() {
   const inicio = Date.now()
   const supressao = /eslint-disable|eslint-enable|@ts-ignore|@ts-expect-error|@ts-nocheck|\/\*\s*eslint\s/
@@ -240,7 +258,7 @@ if (quer('G2') || quer('G5')) tarefas.push(eslint())
 if (quer('G3')) tarefas.push(g3())
 if (idsCruiser.some(quer)) tarefas.push(cruiser())
 if (quer('G10')) tarefas.push(knip('api'), knip('web'))
-if (quer('P1') || quer('P3')) tarefas.push(varreduras())
+if (['P1', 'P3'].some(quer)) tarefas.push(varreduras())
 await Promise.all(tarefas)
 
 const idDe = (texto) => texto.split(' ')[0]
@@ -252,8 +270,9 @@ console.log('')
 const lista = [...new Set(violacoes.filter((v) => quer(idDe(v))))].sort()
 if (lista.length === 0) {
   console.log('Violações: nenhuma.')
-  process.exit(0)
+} else {
+  console.log(`Violações (${lista.length}):`)
+  for (const v of lista) console.log(v)
+  // exitCode em vez de exit(): não corta a saída quando ela vai para um pipe
+  process.exitCode = 1
 }
-console.log(`Violações (${lista.length}):`)
-for (const v of lista) console.log(v)
-process.exit(1)
