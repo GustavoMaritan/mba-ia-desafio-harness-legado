@@ -9,5 +9,6 @@
     "forceConsistentCasingInFileNames": true,
     "outDir": "dist"
   },
-  "include": ["src", "prisma", "test"]
+  "include": ["."],
+  "exclude": ["node_modules", "dist"]
 }

@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.sh text eol=lf
+.githooks/* text eol=lf
+# exemplo de violação da P4: precisa continuar com CRLF
+kit-gates/violacoes/P4-*/arquivos/** -text
